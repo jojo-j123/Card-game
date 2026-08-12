@@ -1,15 +1,15 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "card-game",
+  "name": "card-game-72s",
   "pages_build_output_dir": ".",
-  "compatibility_date": "2026-08-12",
+  "compatibility_date": "2026-08-11",
   "vars": {
     "DECK_ID": "farida-noha"
   },
   "kv_namespaces": [
     {
       "binding": "DECK_STATE",
-      "id": "4232dc3a086849cfb24bf4d87198d75c"
+      "id": "3ed5ecea110043fdb6b54282bbee0692"
     }
   ]
 }

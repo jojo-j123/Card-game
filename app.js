@@ -1,8 +1,9 @@
-﻿/* ============================================================
-   Noha Card Deck â€” app logic
+/* ============================================================
+   Noha Card Deck — app logic
    Structure:
-     1.  Storage layer (localStorage fallback + Cloudflare shared sync)
-           need re-implementing, the UI never touches storage directly.
+     1.  Storage layer (device copy + Cloudflare shared sync) — to move
+           somewhere else, re-implement Store / PhotoDB / Sync and nothing
+           else; the UI never touches storage directly.
      2.  Audio (tiny WebAudio synth, mutable)
      3.  SVG helpers (category icons, mission stamp)
      4.  Screen router
@@ -27,26 +28,36 @@ const Store = {
       completed: {},   // id -> { date: ISO string, photo?: version }
       custom: {},      // id -> { num, title, steps[], notes }
       settings: { theme: 'auto', mute: false, rulesSeen: false },
-      updatedAt: 0     // last local change â€” used by the shared-deck sync
+      removed: [],     // ids deleted here, not yet applied to the shared deck
+      rev: 0           // last shared-deck revision this device has seen
     };
   },
   load() {
     if (this._cache) return this._cache;
-    try {
-      const raw = localStorage.getItem(this.KEY);
-      this._cache = raw ? Object.assign(this._default(), JSON.parse(raw)) : this._default();
-    } catch { this._cache = this._default(); }
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(this.KEY) || 'null'); } catch { /* corrupt */ }
+    const st = Object.assign(this._default(), saved || {});
+    /* settings gained keys over time — merge rather than replace wholesale */
+    st.settings = Object.assign(this._default().settings, st.settings || {});
+    if (!Array.isArray(st.removed)) st.removed = [];
+    st.rev = Number(st.rev) || 0;
+    this._cache = st;
     return this._cache;
   },
   save(skipSync) {
-    if (!skipSync) this._cache.updatedAt = Date.now();
     try { localStorage.setItem(this.KEY, JSON.stringify(this._cache)); }
-    catch (e) { toast('Storage full â€” photo may be too large'); }
+    catch (e) { toast('Storage full — photo may be too large'); }
     if (!skipSync) Sync.push();
+  },
+  /* Record a deletion so the shared deck drops it too. Without this a
+     merge would simply hand the card back the next time we sync. */
+  forget(id) {
+    const st = this.load();
+    if (!st.removed.includes(id)) st.removed.push(id);
   },
   reset() {
     this._cache = this._default();
-    this.save();
+    this.save(true);   // the caller pushes an explicit `replace`
   }
 };
 
@@ -98,31 +109,58 @@ const PhotoDB = {
 
 /* ----------------------------------------------------------
    SHARED-DECK SYNC (Cloudflare Pages Functions)
-   Progress + photos live on Cloudflare so everyone who opens
-   the same link sees the same deck.
-   Strategy: whole-state last-write-wins keyed on updatedAt;
-   reset uses an explicit replace flag so it always clears the shared deck.
+
+   Progress + photos live on Cloudflare so both phones opening the same
+   link see the same deck. The server merges per card id and hands back
+   the authoritative state, which this device adopts verbatim — so a
+   mission completed while offline survives coming back online instead
+   of being overwritten by whatever the other phone pushed meanwhile.
+   `rev` is a server-side counter, so the two devices' clocks never
+   need to agree. Reset sends an explicit `replace`.
+
+   Sync is a bonus, never a requirement: every card, setting and photo
+   is written to this device first, so the deck works with no network
+   at all (and from file://, where sync is switched off entirely).
 ---------------------------------------------------------- */
 const Sync = {
   on() { return location.protocol !== 'file:'; },
+  _t: null,
+  _dirty: false,      // local changes the server hasn't confirmed yet
+  _flushing: false,
+
+  /* Take the server's state as truth. Returns true if anything changed. */
+  adopt(remote) {
+    const st = Store.load();
+    const before = JSON.stringify([st.completed, st.custom]);
+    st.completed = remote.completed || {};
+    st.custom = remote.custom || {};
+    st.rev = Number(remote.rev) || 0;
+    st.removed = [];          // the server applied them
+    Store.save(true);         // never echo the server's own state back
+    return JSON.stringify([st.completed, st.custom]) !== before;
+  },
+
   async pull() {
-    if (!this.on()) return Promise.resolve();
+    if (!this.on()) return;
+    /* Unsent local work? Push it — the server merges and answers with
+       the combined deck, which is strictly better than pulling first. */
+    if (this._dirty) return this.push({ immediate: true });
     try {
       const r = await fetch('/api/state', { cache: 'no-store' });
       if (!r.ok) return;
       const remote = await r.json();
-      if (!remote) return;
+      if (!remote || typeof remote !== 'object') return;
       const st = Store.load();
-      if ((remote.updatedAt || 0) > (st.updatedAt || 0)) {
-        st.completed = remote.completed || {};
-        st.custom = remote.custom || {};
-        st.updatedAt = remote.updatedAt;
-        Store.save(true); // don't echo back
+      if ((Number(remote.rev) || 0) <= st.rev) return;
+      const before = st.completed;
+      if (this.adopt(remote)) {
+        dropStalePhotos(before, remote.completed || {});
         refreshScreen();
       }
-    } catch { /* offline â€” local copy still works */ }
+    } catch { /* offline — local copy still works */ }
+    finally { this.flushPhotos(); }
   },
-  _t: null,
+
   async _send(options = {}) {
     const st = Store.load();
     const r = await fetch('/api/state', {
@@ -131,29 +169,55 @@ const Sync = {
       body: JSON.stringify({
         completed: st.completed,
         custom: st.custom,
-        updatedAt: st.updatedAt,
+        removed: st.removed,
         replace: !!options.replace
       })
     });
     if (!r.ok) throw new Error('sync failed');
+    const merged = await r.json();
+    this._dirty = false;
+    if (this.adopt(merged)) refreshScreen();
+    this.flushPhotos();
   },
+
   push(options = {}) {
     if (!this.on()) return Promise.resolve();
+    this._dirty = true;
     clearTimeout(this._t);
     if (options.immediate) {
-      return this._send(options).catch(() => { toast('Offline - will sync when connected'); });
+      return this._send(options).catch(() => { toast('Offline — will sync when connected'); });
     }
     return new Promise(resolve => {
       this._t = setTimeout(async () => {
-        try {
-          await this._send(options);
-        } catch {
-          toast('Offline - will sync when connected');
-        }
+        try { await this._send(options); }
+        catch { toast('Offline — will sync when connected'); }
         resolve();
       }, 500);
     });
   },
+
+  /* Photos are saved to the device immediately and uploaded when we can.
+     Anything still marked pending is retried on every sync tick. */
+  async flushPhotos() {
+    if (!this.on() || this._flushing) return;
+    const st = Store.load();
+    const pending = Object.keys(st.completed).filter(id => st.completed[id].photoPending);
+    if (!pending.length) return;
+    this._flushing = true;
+    let changed = false;
+    for (const id of pending) {
+      const blob = await PhotoDB.get(id);
+      if (!blob) { delete st.completed[id].photoPending; changed = true; continue; }
+      try {
+        await this.putPhoto(id, blob);
+        delete st.completed[id].photoPending;
+        changed = true;
+      } catch { /* still offline — leave it pending */ }
+    }
+    this._flushing = false;
+    if (changed) Store.save();
+  },
+
   async putPhoto(id, blob) {
     const r = await fetch(`/api/photos/${encodeURIComponent(id)}`, {
       method: 'PUT',
@@ -165,12 +229,14 @@ const Sync = {
   async deletePhoto(id) {
     try {
       await fetch(`/api/photos/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    } catch { /* fine */ }
+    } catch { /* fine — the card is gone locally either way */ }
   }
 };
 
 /* re-render whatever screen is open after a remote update */
 function refreshScreen() {
+  /* never yank a half-written new mission out from under the writer */
+  if (document.getElementById('nmTitle')) return;
   if (currentScreen === 'categories') renderCategories();
   else if (currentScreen === 'deckview') renderDeck();
   else if (currentScreen === 'home') renderHome();
@@ -179,33 +245,61 @@ function refreshScreen() {
 
 /* In-memory cache of photo object-URLs so frames render instantly */
 const photoURLs = {};
-async function photoURL(id) {
-  if (Sync.on()) {
-    const rec = Store.load().completed[id];
-    if (!rec || !rec.photo) return null;
-    return `/api/photos/${encodeURIComponent(id)}?v=${rec.photo}`;
-  }
-  if (photoURLs[id]) return photoURLs[id];
-  const blob = await PhotoDB.get(id);
-  if (!blob) return null;
-  photoURLs[id] = URL.createObjectURL(blob);
-  return photoURLs[id];
-}
 
-/* delete a photo wherever it lives (cloud or device) */
-async function deletePhoto(id) {
-  if (Sync.on()) {
-    await Sync.deletePhoto(id);
-    const rec = Store.load().completed[id];
-    if (rec) delete rec.photo;
-  } else {
-    await PhotoDB.del(id);
-  }
+function forgetPhotoURL(id) {
   if (photoURLs[id]) { try { URL.revokeObjectURL(photoURLs[id]); } catch {} delete photoURLs[id]; }
 }
 
+/* The device copy is the fast path; the API is how the *other* phone's
+   photos reach this one. */
+async function photoURL(id) {
+  if (photoURLs[id]) return photoURLs[id];
+  const blob = await PhotoDB.get(id);
+  if (blob) {
+    photoURLs[id] = URL.createObjectURL(blob);
+    return photoURLs[id];
+  }
+  const rec = Store.load().completed[id];
+  if (Sync.on() && rec && rec.photo) return `/api/photos/${encodeURIComponent(id)}?v=${rec.photo}`;
+  return null;
+}
+
+/* Keep the photo on this device *and* in the shared deck. Saving locally
+   first means a failed upload costs a retry, never the photo. */
+async function savePhoto(id, blob) {
+  await PhotoDB.put(id, blob);
+  forgetPhotoURL(id);
+  const rec = Store.load().completed[id];
+  if (rec) {
+    rec.photo = Date.now();               // version, for cache-busting
+    if (Sync.on()) rec.photoPending = true;
+    Store.save();
+  }
+  await Sync.flushPhotos();
+}
+
+/* The other phone replaced a photo — drop our stale copy so the new one loads. */
+function dropStalePhotos(before, after) {
+  Object.keys(after).forEach(id => {
+    const was = before[id];
+    if (was && was.photo && after[id].photo && was.photo !== after[id].photo) {
+      forgetPhotoURL(id);
+      PhotoDB.del(id);
+    }
+  });
+}
+
+/* delete a photo everywhere it lives */
+async function deletePhoto(id) {
+  await PhotoDB.del(id);
+  forgetPhotoURL(id);
+  const rec = Store.load().completed[id];
+  if (rec) { delete rec.photo; delete rec.photoPending; }
+  if (Sync.on()) await Sync.deletePhoto(id);
+}
+
 /* ----------------------------------------------------------
-   Deck helpers â€” base cards + user-created missions
+   Deck helpers — base cards + user-created missions
 ---------------------------------------------------------- */
 function customCards() {
   const st = Store.load();
@@ -232,7 +326,7 @@ function nextCustomNum() {
 }
 
 /* ----------------------------------------------------------
-   2. AUDIO â€” tiny synth, no assets needed, mutable
+   2. AUDIO — tiny synth, no assets needed, mutable
 ---------------------------------------------------------- */
 const Sfx = {
   ctx: null,
@@ -408,7 +502,7 @@ function renderCategories() {
     b.addEventListener('click', () => { Sfx.tap(); enterCategory(b.dataset.cat); }));
 
   const total = playableTotal(), done = doneCount();
-  document.getElementById('progText').textContent = `COMPLETED ${done} / ${total} Â· REMAINING ${total - done}`;
+  document.getElementById('progText').textContent = `COMPLETED ${done} / ${total} · REMAINING ${total - done}`;
   document.getElementById('progPct').textContent = total ? Math.round(done / total * 100) + '%' : '0%';
   document.getElementById('progFill').style.width = total ? (done / total * 100) + '%' : '0%';
 
@@ -422,21 +516,21 @@ function enterCategory(catKey) {
     const defined = customCards();
     const remaining = defined.filter(c => !isDone(c.id));
     if (!defined.length) { openNewMissionEditor(); return; }
-    if (!remaining.length) { show('deckview'); setFilter('all'); toast('All your missions are done â€” write another!'); return; }
+    if (!remaining.length) { show('deckview'); setFilter('all'); toast('All your missions are done — write another!'); return; }
     startRoulette(catKey, remaining);
     return;
   }
   const cards = cardsInCat(catKey);
   const eligible = cards.filter(c => !isDone(c.id) || c.reusable);
   if (!eligible.length) {
-    toast('All ' + CATEGORIES[catKey].name + ' missions completed! ðŸŽ‰');
+    toast('All ' + CATEGORIES[catKey].name + ' missions completed! 🎉');
     return;
   }
   startRoulette(catKey, eligible);
 }
 
 /* ----------------------------------------------------------
-   ROULETTE â€” shuffle animation â†’ random pick â†’ flip reveal
+   ROULETTE — shuffle animation → random pick → flip reveal
 ---------------------------------------------------------- */
 let spinning = false;
 function startRoulette(catKey, eligible) {
@@ -446,7 +540,7 @@ function startRoulette(catKey, eligible) {
   const stage = document.getElementById('rouletteStage');
   const flash = document.getElementById('spinFlash');
   const note = document.getElementById('spinNote');
-  note.textContent = 'SHUFFLING THE DECKâ€¦';
+  note.textContent = 'SHUFFLING THE DECK…';
   flash.textContent = '';
 
   /* build a small stack of card backs + main card */
@@ -465,10 +559,10 @@ function startRoulette(catKey, eligible) {
   stage.appendChild(main);
   stage.classList.add('shuffling');
 
-  /* the winner â€” equal chance among eligible */
+  /* the winner — equal chance among eligible */
   const winner = eligible[Math.floor(Math.random() * eligible.length)];
 
-  /* flash titles at an acceleratingâ†’decelerating rhythm */
+  /* flash titles at an accelerating→decelerating rhythm */
   spinning = true;
   const titles = shuffleArr(eligible.map(c => c.title));
   let i = 0, delay = 70;
@@ -489,12 +583,15 @@ function startRoulette(catKey, eligible) {
     spinning = false;
     stage.classList.remove('shuffling');
     flash.textContent = '';
-    note.textContent = 'YOUR MISSIONâ€¦';
+    note.textContent = 'YOUR MISSION…';
     /* put a mini preview on the front face, then flip */
     document.getElementById('spinFront').innerHTML = miniFront(winner);
     main.style.transform = 'rotateY(180deg)';
     Sfx.tada();
-    setTimeout(() => openCard(winner.id, 'categories'), 1400);
+    /* if you hit Back during the reveal, stay where you went */
+    setTimeout(() => {
+      if (currentScreen === 'roulette') openCard(winner.id, 'categories');
+    }, 1400);
   }
 }
 function shuffleArr(a) {
@@ -508,7 +605,7 @@ function shuffleArr(a) {
 function cardBackInner() {
   return `<svg viewBox="0 0 60 60" style="width:46px;margin-bottom:16px" aria-hidden="true">
       <path d="M30 6 L33.5 26.5 L54 30 L33.5 33.5 L30 54 L26.5 33.5 L6 30 L26.5 26.5 Z" fill="#EFE9DA"/></svg>
-    <div class="mono">Letâ€™s make<br>MORE<br>MEMORIES</div>
+    <div class="mono">Let’s make<br>MORE<br>MEMORIES</div>
     <svg viewBox="0 0 80 80" style="width:44px;margin-top:16px" aria-hidden="true">
       <g fill="none" stroke="#CBA96D" stroke-width="2.6"><circle cx="40" cy="40" r="28"/>
       <ellipse cx="40" cy="40" rx="13" ry="28"/><path d="M12 40 H68 M15 27 H65 M15 53 H65"/></g></svg>`;
@@ -566,19 +663,19 @@ async function openCard(id, returnTo) {
       ${card.reusable ? '<span class="reusable-note">This card can be used more than once</span>' : '<span></span>'}
       ${stampSVG(card.num, cat.stamp)}
     </div>
-    ${done ? `<div class="completed-date">âœ“ COMPLETED Â· ${fmtDate(done.date)}</div>` : ''}
+    ${done ? `<div class="completed-date">✓ COMPLETED · ${fmtDate(done.date)}</div>` : ''}
   </div>`;
 
   document.getElementById('cardFrame').onclick = () => {
     Sfx.tap();
-    if (!isDone(id)) { toast('Complete the mission first, then add the memory ðŸ“·'); return; }
+    if (!isDone(id)) { toast('Complete the mission first, then add the memory 📷'); return; }
     openPhotoSource();
   };
 
   const actions = document.getElementById('cardActions');
   actions.innerHTML = `
     <button class="btn btn-complete ${done ? 'done' : ''}" id="btnComplete">
-      ${done ? 'âœ“ Mission completed' : 'Complete Mission'}</button>
+      ${done ? '✓ Mission completed' : 'Complete Mission'}</button>
     <div class="row">
       ${done ? '<button class="btn" id="btnShare">Share as image</button>' : ''}
       ${card.isCustom ? '<button class="btn" id="btnEditCustom">Edit mission</button>' : ''}
@@ -598,13 +695,14 @@ async function openCard(id, returnTo) {
     if (!(await confirmBox('Mark as not done?', 'The card returns to the roulette. The photo will be removed.'))) return;
     await deletePhoto(id);
     delete Store.load().completed[id];
+    Store.forget(id);
     Store.save();
     openCard(id, cardReturnTo);
   };
 }
 
 /* ----------------------------------------------------------
-   6. COMPLETION â€” confetti, sound, then photo prompt
+   6. COMPLETION — confetti, sound, then photo prompt
 ---------------------------------------------------------- */
 function completeMission(id) {
   const st = Store.load();
@@ -620,7 +718,7 @@ function completeMission(id) {
 function celebrate() {
   Sfx.tada();
   const ov = document.getElementById('celebrateOverlay');
-  const subs = ['CORE MEMORY UNLOCKED', 'STORY COLLECTED', 'EVIDENCE TIME ðŸ“·', 'POOR DECISIONS = GOOD STORIES', 'THATâ€™S ONE FOR THE WALL'];
+  const subs = ['CORE MEMORY UNLOCKED', 'STORY COLLECTED', 'EVIDENCE TIME 📷', 'POOR DECISIONS = GOOD STORIES', 'THAT’S ONE FOR THE WALL'];
   document.getElementById('celebrateSub').textContent = subs[Math.floor(Math.random() * subs.length)];
   ov.classList.add('show');
   runConfetti(2200);
@@ -661,7 +759,7 @@ function runConfetti(duration) {
 }
 
 /* ----------------------------------------------------------
-   7. PHOTO â€” source picker + drag/zoom editor
+   7. PHOTO — source picker + drag/zoom editor
 ---------------------------------------------------------- */
 const FRAME_W = 1000, FRAME_H = 700; // exported crop, 10:7 like the printed frame
 const srcModal = document.getElementById('photoSourceModal');
@@ -771,21 +869,19 @@ document.getElementById('btnEditorSave').onclick = async () => {
   drawEditor();
   edCanvas.toBlob(async blob => {
     if (!blob) { toast('Could not save photo'); return; }
+    const id = currentCardId;
     try {
-      if (Sync.on()) {
-        toast('Uploadingâ€¦');
-        await Sync.putPhoto(currentCardId, blob);
-        const rec = Store.load().completed[currentCardId];
-        if (rec) { rec.photo = Date.now(); Store.save(); }
-      } else {
-        await PhotoDB.put(currentCardId, blob);
-      }
-    } catch (e) { toast('Upload failed â€” check your connection'); return; }
-    if (photoURLs[currentCardId]) { try { URL.revokeObjectURL(photoURLs[currentCardId]); } catch {} delete photoURLs[currentCardId]; }
+      await savePhoto(id, blob);
+    } catch (e) {
+      toast('Could not save that photo');
+      return;
+    }
     edModal.classList.remove('open');
     editor.img = null;
-    toast('Memory saved ðŸ–¼');
-    openCard(currentCardId, cardReturnTo);
+    toast(Store.load().completed[id] && Store.load().completed[id].photoPending
+      ? 'Memory saved 🖼 — sharing when you\'re back online'
+      : 'Memory saved 🖼');
+    openCard(id, cardReturnTo);
   }, 'image/jpeg', .85);
 };
 
@@ -812,12 +908,12 @@ function openNewMissionEditor(editId) {
     <div class="field-label">Mission title</div>
     <div style="margin:0 8px"><input class="mc-input title-input" id="nmTitle" maxlength="60"
       placeholder="MISSION TITLE." value="${existing ? esc(existing.title) : ''}"></div>
-    <div class="field-label">Steps â€” one per line</div>
+    <div class="field-label">Steps — one per line</div>
     <div style="margin:0 8px"><textarea class="mc-textarea steps-input" id="nmSteps"
       placeholder="Step one&#10;Step two&#10;Step three">${existing ? esc(existing.steps.join('\n')) : ''}</textarea></div>
     <div class="field-label">Notes (optional)</div>
     <div style="margin:0 8px 6px"><textarea class="mc-textarea notes-input" id="nmNotes"
-      placeholder="anything elseâ€¦">${existing && existing.notes ? esc(existing.notes) : ''}</textarea></div>
+      placeholder="anything else…">${existing && existing.notes ? esc(existing.notes) : ''}</textarea></div>
     <div class="frame" id="nmFrame" title="Memory photo">
       <span class="corner tl"></span><span class="corner tr"></span>
       <span class="corner bl"></span><span class="corner br"></span>
@@ -826,7 +922,7 @@ function openNewMissionEditor(editId) {
     <div class="mc-footer"><span></span>${stampSVG(num, CATEGORIES.newmissions.stamp)}</div>
   </div>`;
   document.getElementById('nmFrame').onclick = () =>
-    toast('Save the mission, complete it, then add the memory ðŸ“·');
+    toast('Save the mission, complete it, then add the memory 📷');
 
   const actions = document.getElementById('cardActions');
   actions.innerHTML = `
@@ -845,7 +941,7 @@ function openNewMissionEditor(editId) {
     st.custom[id] = { num, title: title.toUpperCase(), steps, notes };
     Store.save();
     Sfx.tada();
-    toast('Mission added to the deck âœï¸');
+    toast('Mission added to the deck ✍️');
     openCard(id, 'categories');
   };
   document.getElementById('btnCancelMission').onclick = () =>
@@ -856,13 +952,14 @@ function openNewMissionEditor(editId) {
     await deletePhoto(editId);
     delete st.custom[editId];
     delete st.completed[editId];
+    Store.forget(editId);
     Store.save();
     show('categories');
   };
 }
 
 /* ----------------------------------------------------------
-   DECK BROWSER â€” filter all / completed / remaining
+   DECK BROWSER — filter all / completed / remaining
 ---------------------------------------------------------- */
 let deckFilter = 'all';
 function setFilter(f) {
@@ -889,7 +986,7 @@ async function renderDeck() {
       <span class="cat"><span>${cat.name}</span><b>${String(c.num).padStart(2, '0')}</b></span>
       <span class="rule"></span>
       <span class="t">${esc(c.title)}</span>
-      ${done ? `<span class="done-badge">âœ“ ${fmtDate(done.date)}</span>` : ''}
+      ${done ? `<span class="done-badge">✓ ${fmtDate(done.date)}</span>` : ''}
       ${url ? `<span class="thumb"><img src="${url}" alt=""></span>` : ''}
     </button>`;
   }));
@@ -908,7 +1005,7 @@ async function renderDeck() {
 }
 
 /* ----------------------------------------------------------
-   9. PRINT â€” completed cards only, photo + date preserved
+   9. PRINT — completed cards only, photo + date preserved
 ---------------------------------------------------------- */
 async function printCompleted() {
   const done = fullDeck().filter(c => isDone(c.id));
@@ -925,7 +1022,7 @@ async function printCompleted() {
       <div class="mc-title" style="font-family:'Oswald',sans-serif;font-weight:700;text-transform:uppercase">${esc(c.title)}</div>
       <div>${c.steps.map(s => `<div class="mc-step" style="font-family:'Comic Neue',cursive;font-weight:700">* ${esc(s)}</div>`).join('')}</div>
       <div class="p-frame">${url ? `<img src="${url}">` : ''}</div>
-      <div class="p-date">âœ“ COMPLETED Â· ${fmtDate(rec.date)}</div>
+      <div class="p-date">✓ COMPLETED · ${fmtDate(rec.date)}</div>
       ${stampSVG(c.num, cat.stamp)}
     </div>`;
   }));
@@ -993,7 +1090,7 @@ async function shareCard(id) {
   // date + stamp
   x.fillStyle = '#C0392B';
   x.font = '26px "Special Elite", monospace';
-  x.fillText('âœ“ COMPLETED Â· ' + fmtDate(rec.date), 70, fy + fh + 60);
+  x.fillText('✓ COMPLETED · ' + fmtDate(rec.date), 70, fy + fh + 60);
   drawStampCanvas(x, W - 160, fy + fh + 30, 95, card.num, cat.stamp);
 
   cv.toBlob(async blob => {
@@ -1084,7 +1181,7 @@ document.getElementById('btnSurprise').addEventListener('click', () => {
       cardsInCat(k).filter(c => !isDone(c.id) || c.reusable).forEach(() => pool.push(k));
     }
   });
-  if (!pool.length) { toast('Every single mission is complete. Legends. ðŸ†'); return; }
+  if (!pool.length) { toast('Every single mission is complete. Legends. 🏆'); return; }
   enterCategory(pool[Math.floor(Math.random() * pool.length)]);
 });
 
@@ -1109,22 +1206,25 @@ document.getElementById('btnSound').addEventListener('click', () => {
 document.getElementById('btnReset').addEventListener('click', async () => {
   if (!(await confirmBox('Reset all progress?', 'Completed cards, photos and custom missions will be erased. This cannot be undone.'))) return;
   const oldIds = Object.keys(Store.load().completed);
+  const theme = Store.load().settings.theme;
+  const mute = Store.load().settings.mute;
   Store.reset();
-  Store.load().updatedAt = Date.now() + 31536000000;
+  /* keep the preferences a reset isn't about */
+  Object.assign(Store.load().settings, { theme, mute, rulesSeen: true });
   Store.save(true);
+  /* `replace` wipes the shared deck outright, whatever revision it is on */
   await Sync.push({ replace: true, immediate: true });
   await PhotoDB.clear();
   if (Sync.on()) await Promise.all(oldIds.map(id => Sync.deletePhoto(id)));
-  Object.values(photoURLs).forEach(u => URL.revokeObjectURL(u));
-  for (const k in photoURLs) delete photoURLs[k];
-  toast('Fresh deck. Letâ€™s go again ðŸ”„');
+  Object.keys(photoURLs).forEach(forgetPhotoURL);
+  toast('Fresh deck. Let’s go again 🔄');
   show('home');
 });
 
 document.getElementById('btnDares').addEventListener('click', () => {
   Sfx.tap();
   const dare = DARES[Math.floor(Math.random() * DARES.length)];
-  toast('ðŸŽ¯ RANDOM DARE: ' + dare);
+  toast('🎯 RANDOM DARE: ' + dare);
 });
 
 /* Start button: rules first time, categories afterwards */
@@ -1147,17 +1247,21 @@ document.getElementById('btnRulesGo').addEventListener('click', () => {
 ---------------------------------------------------------- */
 (function init() {
   const st = Store.load();
-  if (st.settings.theme === 'dark') document.documentElement.dataset.theme = 'dark';
+  /* 'auto' follows the phone, so the button label always matches what you see */
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const theme = st.settings.theme === 'auto' ? (prefersDark ? 'dark' : 'light') : st.settings.theme;
+  document.documentElement.dataset.theme = theme;
   renderRules();
   renderHome();
   show('home');
   /* shared-deck sync: pull on open, on return to the app, and every 45s */
   Sync.pull();
   window.addEventListener('focus', () => Sync.pull());
+  window.addEventListener('online', () => Sync.pull());
   document.addEventListener('visibilitychange', () => { if (!document.hidden) Sync.pull(); });
   setInterval(() => { if (!document.hidden) Sync.pull(); }, 45000);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    const swUrl = 'sw.js?v=4';
+    const swUrl = 'sw.js?v=5';
     navigator.serviceWorker.getRegistrations()
       .then(regs => Promise.all(regs
         .filter(reg => !reg.active || !reg.active.scriptURL.includes(swUrl))

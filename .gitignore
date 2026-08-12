@@ -1,0 +1,3 @@
+# local Wrangler dev state (the simulated KV store)
+.wrangler/
+node_modules/

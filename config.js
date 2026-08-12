@@ -1,13 +1,22 @@
 /* ============================================================
-   SHARED DECK SYNC
+   SHARED DECK — how storage is wired
 
-   This app is deployed on Cloudflare Pages. Shared progress,
-   custom missions, and uploaded memory photos are handled by
-   Pages Functions in /functions:
+   Deployed on Cloudflare Pages at https://card-game-72s.pages.dev
+   (this URL is printed on a QR code — keep it).
 
-   - /api/state stores completed/custom mission data in Workers KV.
-   - /api/photos/:id stores cropped mission photos in Workers KV.
+   Pages Functions in /functions back two endpoints, both stored in
+   the Workers KV namespace bound as DECK_STATE:
 
-   Local browser storage remains a fallback while offline, but the
-   deployed HTTPS link is the shared source of truth.
+   - /api/state         completed missions + custom missions (merged
+                        per card id, so two phones can't erase each
+                        other; see functions/api/state.js)
+   - /api/photos/:id    the cropped memory photos
+
+   Every change is written to the device first (localStorage for
+   progress, IndexedDB for photos) and synced up afterwards, so the
+   deck keeps working with no signal and photos are never lost to a
+   failed upload — they upload on the next sync instead.
+
+   Opened straight from a file:// path, sync switches off entirely and
+   the deck runs purely on-device.
    ============================================================ */

@@ -32,10 +32,25 @@
   --shadow-card: 0 18px 40px rgba(0,0,0,.35);
 }
 
+/* Dark mode.
+
+   The mission card is a replica of the printed card — recolouring its
+   paper would break the category stamps that are printed in dark ink,
+   and the share/print output (which is deliberately always cream).
+   So instead of repainting every surface, dark mode deepens the page
+   and dims the lit surfaces as a whole, which keeps every contrast
+   relationship intact and is what the mode is actually for: reading
+   the deck in a dark room without a slab of cream in your eyes. */
 html[data-theme="dark"] {
-  --bg: #12161d;
+  --bg: #0d1117;
   --shadow-card: 0 18px 40px rgba(0,0,0,.6);
 }
+html[data-theme="dark"] #app,
+html[data-theme="dark"] .modal-box,
+html[data-theme="dark"] .toast {
+  filter: brightness(.78) saturate(.9);
+}
+html[data-theme="dark"] .modal { background: rgba(4,6,9,.92); }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; }
