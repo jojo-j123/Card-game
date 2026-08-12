@@ -90,9 +90,9 @@ phone it was played on.
 
 The one-time Cloudflare setup (already done):
 
-- KV namespace **DECK_STATE** — bind it under *Settings → Functions → KV
-  namespace bindings*, variable name `DECK_STATE`, for **Production and
-  Preview**. The id is in `wrangler.jsonc`.
+- KV namespace **DECK_STATE** — the id is in `wrangler.jsonc`, which Pages
+  reads at build time. The Pages project is named `card-game`; the
+  `card-game-72s.pages.dev` domain is just the subdomain it was given.
 - Environment variable **DECK_ID** (`farida-noha`) — which deck the data
   belongs to. Change it and you start an empty deck.
 
