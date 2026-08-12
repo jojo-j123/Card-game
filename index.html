@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Let's Make More Memories — Farida & Noha</title>
+<meta name="description" content="The digital version of the Farida & Noha mission card deck. Draw a card, do the mission, capture the memory.">
+<meta name="theme-color" content="#222B36">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+<!-- Fonts: condensed display (titles), handwritten (steps), typewriter (mono), spaced sans (labels) -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600;700&family=Comic+Neue:wght@400;700&family=Special+Elite&family=Jost:wght@400;500;600&family=Caveat:wght@600&display=swap" rel="stylesheet">
+
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div id="app">
+
+  <!-- ============ HOME ============ -->
+  <section class="screen" id="home">
+    <div class="home-card">
+      <svg class="topo" viewBox="0 0 400 560" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <g fill="none" stroke="#4A5568" stroke-width="1" opacity=".55">
+          <path d="M-20 80 Q 90 30 180 85 T 420 70"/>
+          <path d="M-20 130 Q 110 70 200 130 T 420 115" stroke-dasharray="6 5"/>
+          <path d="M-20 190 Q 70 250 190 195 T 420 210"/>
+          <path d="M-20 260 Q 130 210 230 265 T 420 250" stroke-dasharray="6 5"/>
+          <path d="M-20 330 Q 90 390 200 330 T 420 345"/>
+          <path d="M-20 400 Q 140 350 240 405 T 420 390" stroke-dasharray="6 5"/>
+          <path d="M-20 470 Q 100 520 210 465 T 420 480"/>
+          <path d="M-20 530 Q 150 490 250 535 T 420 520" stroke-dasharray="6 5"/>
+        </g>
+      </svg>
+      <svg class="home-star" viewBox="0 0 60 60" aria-hidden="true">
+        <path d="M30 4 L34 26 L56 30 L34 34 L30 56 L26 34 L4 30 L26 26 Z" fill="#EFE9DA"/>
+      </svg>
+      <div class="home-title">Let&rsquo;s make<br><span class="big">MORE</span><br><span class="big">MEMORIES</span></div>
+      <svg class="home-globe" viewBox="0 0 80 80" aria-hidden="true">
+        <g fill="none" stroke="#CBA96D" stroke-width="2.4">
+          <circle cx="40" cy="40" r="30"/>
+          <ellipse cx="40" cy="40" rx="14" ry="30"/>
+          <path d="M10 40 H70 M13 26 H67 M13 54 H67"/>
+        </g>
+      </svg>
+      <div class="belongs">THIS DECK BELONGS TO:<span class="names" id="ownersName"></span></div>
+      <div class="deck-date" id="deckDate"></div>
+    </div>
+
+    <button class="btn btn-yalla" id="btnStart">Yalla !</button>
+    <div class="home-links">
+      <button class="btn" data-nav="rules">The Rules</button>
+      <button class="btn" data-nav="deckview">Our Deck</button>
+      <button class="btn" id="btnDares">Dares</button>
+    </div>
+    <div class="home-progress" id="homeProgress"></div>
+  </section>
+
+  <!-- ============ RULES ============ -->
+  <section class="screen" id="rules">
+    <div class="topbar">
+      <button class="back" data-nav="home">&larr; Back</button>
+      <div class="title">Before we start</div>
+      <div class="spacer"></div>
+    </div>
+    <!-- "READ THIS. SERIOUSLY." intro card from the printed deck -->
+    <div class="paper intro-card" style="margin-bottom:18px">
+      <span class="intro-stripes" aria-hidden="true"></span>
+      <div class="intro-title">READ THIS. SERIOUSLY.</div>
+      <div class="intro-body">
+        <p>This is a collection of adventures,<br>memories in the making,<br>and stories we'll tell for years.</p>
+        <p>Some missions will be easy.<br>Some will be chaotic.<br>Not all of them will be practical.<br>That's the point.</p>
+        <p class="say-yes">SAY YES.</p>
+        <p class="figure-out">WE FIGURE IT OUT AFTER.</p>
+        <p class="expect-label">EXPECT:</p>
+        <ul class="expect-list">
+          <li><svg viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="2" fill="none"><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2L19 19M19 5l-2.8 2.8M7.8 16.2L5 19"/></g></svg>Random ideas</li>
+          <li><svg viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="2" fill="none"><path d="M12 21 C7 15 5 12 5 9 a7 7 0 0 1 14 0 c0 3-2 6-7 12z"/><circle cx="12" cy="9" r="2.4"/></g></svg>New places</li>
+          <li><svg viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="2" fill="none"><rect x="2" y="6" width="20" height="14" rx="2.5"/><circle cx="12" cy="13" r="4"/><path d="M8 6l1.6-2.5h4.8L16 6"/></g></svg>Great photos</li>
+          <li><svg viewBox="0 0 24 24"><g stroke="currentColor" stroke-width="2" fill="none"><circle cx="12" cy="12" r="9.4"/><path d="M8.5 14 a4.4 4.4 0 0 0 7 0"/><circle cx="9" cy="9.6" r=".6" fill="currentColor"/><circle cx="15" cy="9.6" r=".6" fill="currentColor"/></g></svg>Embarrassing moments</li>
+          <li><svg viewBox="0 0 24 24"><path d="M12 20.5 C5 15 3.5 11.5 3.5 8.6 a4.6 4.6 0 0 1 8.5 -2.4 a4.6 4.6 0 0 1 8.5 2.4 c0 2.9-1.5 6.4-8.5 11.9z" stroke="currentColor" stroke-width="2" fill="none"/></svg>Core memories</li>
+        </ul>
+        <div class="intro-belongs">
+          <span>THIS DECK BELONGS TO:</span>
+          <span class="sig" id="introOwners"></span>
+        </div>
+        <div class="intro-date" id="introDate"></div>
+      </div>
+    </div>
+
+    <div class="paper">
+      <div class="rules-title">BEFORE WE START.</div>
+      <div id="rulesList"></div>
+      <div class="stamp-chaos">APPROVED FOR<b>CHAOS</b></div>
+      <button class="btn btn-yalla" id="btnRulesGo" style="box-shadow:0 6px 0 #566236">Yalla !</button>
+    </div>
+  </section>
+
+  <!-- ============ CATEGORY SELECT ============ -->
+  <section class="screen" id="categories">
+    <div class="topbar">
+      <button class="back" data-nav="home">&larr; Home</button>
+      <div class="title">Pick a category</div>
+      <div class="spacer"></div>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-label"><span id="progText"></span><span id="progPct"></span></div>
+      <div class="progress-bar"><i id="progFill" style="width:0%"></i></div>
+    </div>
+
+    <div class="cat-grid" id="catGrid"></div>
+    <button class="btn btn-surprise" id="btnSurprise">🎲&nbsp; SURPRISE ME</button>
+
+    <div class="toolbar">
+      <button class="btn" data-nav="deckview">Browse deck</button>
+      <button class="btn" id="btnPrint">Print completed</button>
+      <button class="btn" id="btnTheme">Dark mode</button>
+      <button class="btn" id="btnSound">Sound: on</button>
+      <button class="btn" id="btnReset">Reset progress</button>
+    </div>
+  </section>
+
+  <!-- ============ ROULETTE ============ -->
+  <section class="screen" id="roulette">
+    <div class="topbar">
+      <button class="back" data-nav="categories">&larr; Back</button>
+      <div class="title" id="rouletteCat"></div>
+      <div class="spacer"></div>
+    </div>
+    <div class="roulette-stage" id="rouletteStage"></div>
+    <div class="spin-title-flash" id="spinFlash"></div>
+    <div class="roulette-note" id="spinNote">SHUFFLING THE DECK…</div>
+  </section>
+
+  <!-- ============ CARD VIEW ============ -->
+  <section class="screen" id="card">
+    <div class="topbar">
+      <button class="back" id="cardBack">&larr; Back</button>
+      <div class="title" id="cardScreenTitle">Mission</div>
+      <div class="spacer"></div>
+    </div>
+    <div class="mission-wrap" id="missionWrap"><!-- card injected --></div>
+    <div class="card-actions" id="cardActions"><!-- buttons injected --></div>
+  </section>
+
+  <!-- ============ DECK BROWSER ============ -->
+  <section class="screen" id="deckview">
+    <div class="topbar">
+      <button class="back" data-nav="home">&larr; Home</button>
+      <div class="title">Our deck</div>
+      <div class="spacer"></div>
+    </div>
+    <div class="filter-tabs" id="filterTabs">
+      <button class="btn on" data-filter="all">All</button>
+      <button class="btn" data-filter="done">Completed</button>
+      <button class="btn" data-filter="todo">Remaining</button>
+    </div>
+    <div class="mini-grid" id="miniGrid"></div>
+    <div class="empty-note" id="deckEmpty" style="display:none"></div>
+  </section>
+
+</div>
+
+<!-- ============ PHOTO SOURCE MODAL ============ -->
+<div class="modal" id="photoSourceModal">
+  <div class="modal-box">
+    <h3>Add your memory photo</h3>
+    <div class="photo-pick">
+      <button class="btn btn-solid" id="btnCamera">📷&nbsp; Camera</button>
+      <button class="btn btn-ghost" id="btnGallery">🖼&nbsp; Upload</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="btnPhotoCancel">Not now</button>
+    </div>
+  </div>
+</div>
+<input type="file" id="fileCamera" accept="image/*" capture="environment" hidden>
+<input type="file" id="fileGallery" accept="image/*" hidden>
+
+<!-- ============ PHOTO EDITOR MODAL ============ -->
+<div class="modal" id="editorModal">
+  <div class="modal-box">
+    <h3>Fit it in the frame</h3>
+    <div class="editor-stage" id="editorStage"><canvas id="editorCanvas"></canvas></div>
+    <div class="editor-hint">Drag to reposition &middot; pinch or slide to zoom</div>
+    <div class="zoom-row">
+      <span style="font-family:var(--font-hand);font-weight:700">−</span>
+      <input type="range" id="zoomSlider" min="1" max="3" step="0.01" value="1">
+      <span style="font-family:var(--font-hand);font-weight:700">+</span>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="btnEditorCancel">Cancel</button>
+      <button class="btn btn-red" id="btnEditorSave">Save photo</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ CONFIRM MODAL ============ -->
+<div class="modal" id="confirmModal">
+  <div class="modal-box">
+    <h3 id="confirmTitle">Are you sure?</h3>
+    <p id="confirmText" style="font-family:var(--font-hand);font-weight:700;color:var(--ink);margin:4px 4px 16px;font-size:16px"></p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="btnConfirmNo">Cancel</button>
+      <button class="btn btn-red" id="btnConfirmYes">Yes, do it</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ CELEBRATION ============ -->
+<canvas id="confettiCanvas"></canvas>
+<div class="celebrate-overlay" id="celebrateOverlay">
+  <div class="big" id="celebrateBig">MISSION<br>COMPLETE!</div>
+  <div class="sub" id="celebrateSub"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- Print-only container -->
+<div id="printArea"></div>
+
+<script src="config.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
