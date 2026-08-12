@@ -29,7 +29,10 @@ const Store = {
       custom: {},      // id -> { num, title, steps[], notes }
       settings: { theme: 'auto', mute: false, rulesSeen: false },
       removed: [],     // ids deleted here, not yet applied to the shared deck
-      rev: 0           // last shared-deck revision this device has seen
+      rev: 0,          // last shared-deck revision this device has seen
+      epoch: 0,        // which generation of the deck this is (Reset bumps it)
+      dirty: false,    // has changes the server hasn't confirmed
+      resetPending: false  // a Reset that still has to reach the server
     };
   },
   load() {
@@ -41,10 +44,15 @@ const Store = {
     st.settings = Object.assign(this._default().settings, st.settings || {});
     if (!Array.isArray(st.removed)) st.removed = [];
     st.rev = Number(st.rev) || 0;
+    st.epoch = Number(st.epoch) || 0;
     this._cache = st;
     return this._cache;
   },
   save(skipSync) {
+    /* `dirty` is stored, not just held in memory: close the app before a
+       push lands and the change must still be sent, not quietly dropped
+       the next time we pull. */
+    if (!skipSync) this._cache.dirty = true;
     try { localStorage.setItem(this.KEY, JSON.stringify(this._cache)); }
     catch (e) { toast('Storage full — photo may be too large'); }
     if (!skipSync) Sync.push();
@@ -125,16 +133,19 @@ const PhotoDB = {
 const Sync = {
   on() { return location.protocol !== 'file:'; },
   _t: null,
-  _dirty: false,      // local changes the server hasn't confirmed yet
   _flushing: false,
 
   /* Take the server's state as truth. Returns true if anything changed. */
   adopt(remote) {
     const st = Store.load();
     const before = JSON.stringify([st.completed, st.custom]);
+    const newEpoch = Number(remote.epoch) || 0;
+    /* Someone reset the deck. Our photos belong to the old one. */
+    if (newEpoch > st.epoch) PhotoDB.clear();
     st.completed = remote.completed || {};
     st.custom = remote.custom || {};
     st.rev = Number(remote.rev) || 0;
+    st.epoch = newEpoch;
     st.removed = [];          // the server applied them
     Store.save(true);         // never echo the server's own state back
     return JSON.stringify([st.completed, st.custom]) !== before;
@@ -142,9 +153,13 @@ const Sync = {
 
   async pull() {
     if (!this.on()) return;
+    const local = Store.load();
+    /* A reset that never reached the server has to go first, or the pull
+       below would hand the deck we just cleared straight back. */
+    if (local.resetPending) return this.push({ replace: true, immediate: true });
     /* Unsent local work? Push it — the server merges and answers with
        the combined deck, which is strictly better than pulling first. */
-    if (this._dirty) return this.push({ immediate: true });
+    if (local.dirty) return this.push({ immediate: true });
     try {
       const r = await fetch('/api/state', { cache: 'no-store' });
       if (!r.ok) return;
@@ -170,19 +185,20 @@ const Sync = {
         completed: st.completed,
         custom: st.custom,
         removed: st.removed,
+        epoch: st.epoch,
         replace: !!options.replace
       })
     });
     if (!r.ok) throw new Error('sync failed');
     const merged = await r.json();
-    this._dirty = false;
+    st.dirty = false;
+    if (options.replace) st.resetPending = false;
     if (this.adopt(merged)) refreshScreen();
     this.flushPhotos();
   },
 
   push(options = {}) {
     if (!this.on()) return Promise.resolve();
-    this._dirty = true;
     clearTimeout(this._t);
     if (options.immediate) {
       return this._send(options).catch(() => { toast('Offline — will sync when connected'); });
@@ -1208,17 +1224,24 @@ document.getElementById('btnReset').addEventListener('click', async () => {
   const oldIds = Object.keys(Store.load().completed);
   const theme = Store.load().settings.theme;
   const mute = Store.load().settings.mute;
+  const epoch = Store.load().epoch;
   Store.reset();
   /* keep the preferences a reset isn't about */
   Object.assign(Store.load().settings, { theme, mute, rulesSeen: true });
+  /* Remember the reset until the server confirms it. Otherwise a failed
+     upload leaves the old deck live and the next pull restores it. */
+  Store.load().epoch = epoch;
+  Store.load().resetPending = true;
   Store.save(true);
-  /* `replace` wipes the shared deck outright, whatever revision it is on */
-  await Sync.push({ replace: true, immediate: true });
   await PhotoDB.clear();
-  if (Sync.on()) await Promise.all(oldIds.map(id => Sync.deletePhoto(id)));
   Object.keys(photoURLs).forEach(forgetPhotoURL);
-  toast('Fresh deck. Let’s go again 🔄');
   show('home');
+  /* `replace` wipes the shared deck and retires every other copy of it */
+  await Sync.push({ replace: true, immediate: true });
+  if (Sync.on()) await Promise.all(oldIds.map(id => Sync.deletePhoto(id)));
+  toast(Store.load().resetPending
+    ? 'Deck cleared here — the shared deck clears when you’re back online'
+    : 'Fresh deck. Let’s go again 🔄');
 });
 
 document.getElementById('btnDares').addEventListener('click', () => {

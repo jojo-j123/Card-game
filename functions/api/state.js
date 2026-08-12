@@ -12,6 +12,13 @@
      - ids listed in `removed` are deleted afterwards (undo, delete mission)
      - `replace: true` overwrites everything (used by Reset progress)
 
+   `epoch` is what makes Reset stick. Merging alone can't clear a deck:
+   the other phone still has every completed card in its own storage and
+   would simply merge them back on its next sync. So a reset bumps the
+   epoch, and any client still on an older epoch has its payload ignored
+   and is handed the empty deck to adopt instead. Without this, Reset
+   appears to work and then quietly undoes itself.
+
    Every response carries the authoritative state and a `rev` counter, and
    the client adopts it verbatim. `rev` replaces the old client-clock
    timestamp so two devices with skewed clocks can't confuse each other.
@@ -23,7 +30,7 @@
 
 import { json, stateKey, sanitizeMap, validCardId } from '../_shared.js';
 
-const EMPTY = { completed: {}, custom: {}, rev: 0, updatedAt: 0 };
+const EMPTY = { completed: {}, custom: {}, rev: 0, epoch: 0, updatedAt: 0 };
 
 async function readState(env) {
   const raw = await env.DECK_STATE.get(stateKey(env), 'json');
@@ -32,6 +39,7 @@ async function readState(env) {
     completed: sanitizeMap(raw.completed),
     custom: sanitizeMap(raw.custom),
     rev: Number(raw.rev) || 0,
+    epoch: Number(raw.epoch) || 0,
     updatedAt: Number(raw.updatedAt) || 0
   };
 }
@@ -57,10 +65,18 @@ export async function onRequestPut({ request, env }) {
     const incomingCompleted = sanitizeMap(body.completed);
     const incomingCustom = sanitizeMap(body.custom);
 
-    let completed, custom;
+    let completed, custom, epoch = current.epoch;
     if (body.replace) {
+      /* Reset. Bump the epoch so the other phone's copy is retired too. */
       completed = incomingCompleted;
       custom = incomingCustom;
+      epoch = current.epoch + 1;
+    } else if ((Number(body.epoch) || 0) < current.epoch) {
+      /* This client hasn't seen the reset yet — its cards are from the
+         deck that was thrown away. Keep the current state and let it
+         adopt the answer rather than merging the old deck back in. */
+      completed = current.completed;
+      custom = current.custom;
     } else {
       completed = { ...current.completed, ...incomingCompleted };
       custom = { ...current.custom, ...incomingCustom };
@@ -76,6 +92,7 @@ export async function onRequestPut({ request, env }) {
       completed,
       custom,
       rev: current.rev + 1,
+      epoch,
       updatedAt: Date.now()
     };
     await env.DECK_STATE.put(stateKey(env), JSON.stringify(next));
