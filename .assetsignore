@@ -1,0 +1,7 @@
+# Files that live in the repo but should not be served on the website.
+# The source PDF is the private deck artwork — no reason to publish it.
+Noha card deck.pdf
+README.md
+wrangler.jsonc
+.gitignore
+.assetsignore
